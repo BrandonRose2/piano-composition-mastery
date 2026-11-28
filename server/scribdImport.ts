@@ -20,11 +20,17 @@ export interface ScribdLink {
  * share text ("I'm reading X on Scribd. Check it out: https://www.scribd.com/document/123").
  */
 export function parseScribdLink(text: string): ScribdLink | null {
-  const m = text.match(/scribd\.com\/(?:[a-z]{2}\/)?(?:document|doc|read|book)\/(\d+)(?:\/([A-Za-z0-9._%-]+))?/i);
+  const m = text.match(
+    /scribd\.com\/(?:[a-z]{2}\/)?(?:document|doc|read|book)\/(\d+)(?:\/([A-Za-z0-9._%-]+))?/i
+  );
   if (!m) return null;
   const docId = m[1];
   const slug = m[2] ?? null;
-  return { docId, slug, url: `https://www.scribd.com/document/${docId}${slug ? `/${slug}` : ""}` };
+  return {
+    docId,
+    slug,
+    url: `https://www.scribd.com/document/${docId}${slug ? `/${slug}` : ""}`,
+  };
 }
 
 /** Turn the stored cookie setting into a Cookie header value. */
@@ -52,19 +58,35 @@ function filenameFromContentDisposition(header: string | null): string | null {
 }
 
 /** Best-effort title lookup from the public document page (og:title). */
-async function fetchScribdTitle(link: ScribdLink, cookie: string): Promise<string | null> {
+async function fetchScribdTitle(
+  link: ScribdLink,
+  cookie: string
+): Promise<string | null> {
   try {
     const res = await fetch(link.url, {
-      headers: { "User-Agent": BROWSER_UA, Accept: "text/html", ...(cookie ? { Cookie: cookie } : {}) },
+      headers: {
+        "User-Agent": BROWSER_UA,
+        Accept: "text/html",
+        ...(cookie ? { Cookie: cookie } : {}),
+      },
       redirect: "follow",
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) return null;
     const html = await res.text();
-    const og = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)
-      ?? html.match(/<title>([^<]+)<\/title>/i);
+    const og =
+      html.match(
+        /<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i
+      ) ?? html.match(/<title>([^<]+)<\/title>/i);
     if (!og) return null;
-    return og[1].replace(/\s*\|\s*PDF.*$/i, "").replace(/\s*\|\s*Scribd.*$/i, "").replace(/&amp;/g, "&").replace(/&#39;/g, "'").trim() || null;
+    return (
+      og[1]
+        .replace(/\s*\|\s*PDF.*$/i, "")
+        .replace(/\s*\|\s*Scribd.*$/i, "")
+        .replace(/&amp;/g, "&")
+        .replace(/&#39;/g, "'")
+        .trim() || null
+    );
   } catch {
     return null;
   }
@@ -76,7 +98,10 @@ export interface ScribdDownload {
   fileName: string;
 }
 
-export async function downloadScribdPdf(link: ScribdLink, storedCookie: string): Promise<ScribdDownload> {
+export async function downloadScribdPdf(
+  link: ScribdLink,
+  storedCookie: string
+): Promise<ScribdDownload> {
   const cookie = buildScribdCookieHeader(storedCookie);
   if (!cookie) {
     throw new Error(
@@ -84,16 +109,19 @@ export async function downloadScribdPdf(link: ScribdLink, storedCookie: string):
     );
   }
 
-  const res = await fetch(`https://www.scribd.com/document_downloads/${link.docId}?extension=pdf`, {
-    headers: {
-      "User-Agent": BROWSER_UA,
-      Accept: "application/pdf,*/*",
-      Cookie: cookie,
-      Referer: link.url,
-    },
-    redirect: "follow",
-    signal: AbortSignal.timeout(60_000),
-  });
+  const res = await fetch(
+    `https://www.scribd.com/document_downloads/${link.docId}?extension=pdf`,
+    {
+      headers: {
+        "User-Agent": BROWSER_UA,
+        Accept: "application/pdf,*/*",
+        Cookie: cookie,
+        Referer: link.url,
+      },
+      redirect: "follow",
+      signal: AbortSignal.timeout(60_000),
+    }
+  );
 
   if (res.status === 401 || res.status === 403) {
     throw new Error(
@@ -111,11 +139,22 @@ export async function downloadScribdPdf(link: ScribdLink, storedCookie: string):
     );
   }
 
-  const dispositionName = filenameFromContentDisposition(res.headers.get("content-disposition"));
+  const dispositionName = filenameFromContentDisposition(
+    res.headers.get("content-disposition")
+  );
   const title =
     (await fetchScribdTitle(link, cookie)) ??
-    (dispositionName ? dispositionName.replace(/\.pdf$/i, "").replace(/[-_]+/g, " ").trim() : null) ??
+    (dispositionName
+      ? dispositionName
+          .replace(/\.pdf$/i, "")
+          .replace(/[-_]+/g, " ")
+          .trim()
+      : null) ??
     (link.slug ? titleFromSlug(link.slug) : `Scribd document ${link.docId}`);
-  const safe = title.replace(/[^a-zA-Z0-9 ._-]/g, "").trim().replace(/\s+/g, " ") || `scribd-${link.docId}`;
+  const safe =
+    title
+      .replace(/[^a-zA-Z0-9 ._-]/g, "")
+      .trim()
+      .replace(/\s+/g, " ") || `scribd-${link.docId}`;
   return { buffer, title, fileName: `${safe}.pdf` };
 }
