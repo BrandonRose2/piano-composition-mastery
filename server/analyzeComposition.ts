@@ -1,7 +1,7 @@
 import { execFile } from "child_process";
-import { writeFileSync, unlinkSync } from "fs";
+import { writeFileSync, unlinkSync, readFileSync, existsSync } from "fs";
 import { promisify } from "util";
-import { invokeLLM } from "./_core/llm";
+import { invokeLLM, type MessageContent } from "./_core/llm";
 
 const execFileAsync = promisify(execFile);
 
@@ -87,6 +87,41 @@ async function extractPdfText(buffer: Buffer): Promise<string> {
     return "";
   } finally {
     try { unlinkSync(tmpPath); } catch { /* ignore cleanup errors */ }
+  }
+}
+
+/**
+ * Render the first pages of a PDF to PNG (pdftoppm, from poppler-utils) so the
+ * model can read the printed title/composer on scanned scores.
+ * Returns base64 data URLs; empty array on failure (graceful degradation).
+ */
+async function renderPdfPages(buffer: Buffer, maxPages = 2): Promise<string[]> {
+  const base = `/tmp/piano_page_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  const pdfPath = `${base}.pdf`;
+  const pngPaths: string[] = [];
+  try {
+    writeFileSync(pdfPath, buffer);
+    await execFileAsync("pdftoppm", ["-png", "-r", "80", "-f", "1", "-l", String(maxPages), pdfPath, base], {
+      timeout: 30000,
+    });
+    const urls: string[] = [];
+    for (let i = 1; i <= maxPages; i++) {
+      // pdftoppm pads the page number based on page count (e.g. -1, -01, -001)
+      const candidates = [`${base}-${i}.png`, `${base}-0${i}.png`, `${base}-00${i}.png`];
+      const found = candidates.find(f => existsSync(f));
+      if (!found) continue;
+      pngPaths.push(found);
+      urls.push(`data:image/png;base64,${readFileSync(found).toString("base64")}`);
+    }
+    console.log(`[Analysis] Rendered ${urls.length} page image(s) for the model`);
+    return urls;
+  } catch (err) {
+    console.warn("[Analysis] pdftoppm render failed:", err instanceof Error ? err.message : err);
+    return [];
+  } finally {
+    for (const f of [pdfPath, ...pngPaths]) {
+      try { unlinkSync(f); } catch { /* ignore */ }
+    }
   }
 }
 
@@ -204,6 +239,9 @@ export async function analyzeComposition(
     console.log(`[Analysis] Extracted ${extractedText.length} chars from HTML/text`);
   }
 
+  // 1b. Render the first pages so the model can SEE the score (title, composer, key, tempo)
+  const pageImages = mimeType === "application/pdf" ? await renderPdfPages(fileBuffer) : [];
+
   // 2. Clean up the filename to use as a hint
   const fileNameHint = fileName
     .replace(/\.[^.]+$/, "")
@@ -231,8 +269,12 @@ FILE NAME: "${fileNameHint}"
 MIME TYPE: ${mimeType}
 ${hasUsefulText
     ? `\nEXTRACTED TEXT FROM THE SCORE (first 4000 chars):\n${textSnippet}\n\nUse the extracted text above to identify the composition. Look for the title, composer name, key signature, tempo markings, and any other identifying information.`
-    : `\nThe file did not yield machine-readable text (likely a scanned image PDF). Use the file name "${fileNameHint}" to identify the composition from your knowledge of the piano repertoire.`
+    : `\nThe file did not yield machine-readable text (likely a scanned image PDF).`
   }
+${pageImages.length > 0
+    ? `\nIMAGES OF THE FIRST ${pageImages.length} PAGE(S) OF THE SCORE ARE ATTACHED. Read the printed title, composer/arranger credit, key signature, time signature and tempo marking directly from them — they are the most reliable source. Prefer what is printed on the page over guesses from the file name.`
+    : ""}
+NOTE ON FILE NAMES: file names are often abbreviated or contain a film/show/game name (e.g. "Main Theme Up" = the main theme from the Pixar film "Up" by Michael Giacchino). Interpret words in the file name as possible proper names of films, shows, games or albums before treating them as musical descriptions.
 
 MANDATORY: You MUST provide a COMPLETE JSON analysis. Do NOT write any text outside the JSON object. Do NOT say you cannot identify the piece. Do NOT apologize or explain limitations. Simply identify the piece from the filename, use your encyclopedic knowledge of the repertoire, and produce the full JSON analysis. Remember: only name a composer you actually recognize for this specific piece — otherwise leave "composer" as an empty string.
 
@@ -265,7 +307,15 @@ ${JSON_SCHEMA}`;
         model: "claude-haiku-4-5",
         messages: [
           { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt },
+          {
+            role: "user",
+            content: pageImages.length > 0
+              ? [
+                  { type: "text", text: userPrompt } as MessageContent,
+                  ...pageImages.map(url => ({ type: "image_url", image_url: { url, detail: "low" } }) as MessageContent),
+                ]
+              : userPrompt,
+          },
         ],
         max_tokens: 8000,
       });
