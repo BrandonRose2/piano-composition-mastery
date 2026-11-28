@@ -23,6 +23,7 @@ import { storagePut } from "./storage";
 import { analyzeComposition } from "./analyzeComposition";
 import { findSheetMusicFromYouTube, findSheetMusicFromSpotify, findSheetMusicFromText, isSpotifyUrl, extractVideoId } from "./sheetMusicFinder";
 import { ENV } from "./_core/env";
+import { parseScribdLink, downloadScribdPdf, titleFromSlug } from "./scribdImport";
 import { sdk } from "./_core/sdk";
 import { getImportedFilenames, recordImportedFile } from "./db";
 import * as fs from "fs";
@@ -1019,22 +1020,68 @@ export const appRouter = router({
       .input(z.object({ url: z.string().url() }))
       .mutation(async ({ input, ctx }) => {
         const userId = await resolveLibraryOwnerId(ctx.user.id);
-        // Match https://www.scribd.com/document/123/slug or /doc/123/slug
-        const match = input.url.match(/scribd\.com\/(document|doc)\/(\d+)\/([^?#\s]+)/);
-        if (!match) {
-          throw new Error("Invalid Scribd URL. Expected format: https://www.scribd.com/document/123/document-title");
+        // Accepts https://www.scribd.com/document/123/slug, /doc/123, or a bare share link
+        const link = parseScribdLink(input.url);
+        if (!link) {
+          throw new Error("Invalid Scribd URL. Expected something like https://www.scribd.com/document/123");
         }
-        const docId = match[2];
-        const slug = match[3];
-        const title = slug.replace(/-/g, " ").replace(/\b\w/g, c => c.toUpperCase());
-        await upsertScribdSavedDocs([{
+        const slug = link.slug ?? link.docId;
+        const title = link.slug ? titleFromSlug(link.slug) : `Scribd document ${link.docId}`;
+        await upsertScribdSavedDocs([{ userId, docId: link.docId, title, url: link.url, slug }]);
+        return { title, docId: link.docId };
+      }),
+
+    /**
+     * Paste a Scribd link (or Scribd's share text) → download the PDF with the
+     * owner's Scribd sign-in → add it to the library and run AI analysis.
+     */
+    importByUrl: protectedProcedure
+      .input(z.object({ text: z.string().min(1).max(2000) }))
+      .mutation(async ({ input, ctx }) => {
+        const userId = await resolveLibraryOwnerId(ctx.user.id);
+        const link = parseScribdLink(input.text);
+        if (!link) {
+          throw new Error("That doesn't look like a Scribd document link. It should contain scribd.com/document/<number>.");
+        }
+
+        const { buffer, title, fileName } = await downloadScribdPdf(link, ENV.scribdSessionCookie);
+
+        const contentHash = createHash("sha256").update(buffer).digest("hex");
+        const existing = await findDuplicateComposition(userId, { fileName, contentHash });
+        if (existing) return { id: existing.id, title: existing.title, duplicate: true };
+
+        const key = `compositions/${userId}/${Date.now()}-${fileName.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+        const { url: fileUrl } = await storagePut(key, buffer, "application/pdf");
+        const composition = await createComposition({
           userId,
-          docId,
           title,
-          url: `https://www.scribd.com/document/${docId}/${slug}`,
-          slug,
-        }]);
-        return { title, docId };
+          fileName,
+          fileKey: key,
+          fileUrl,
+          contentHash,
+          mimeType: "application/pdf",
+          sourceUrl: link.url,
+          sourceLabel: "Scribd",
+          status: "pending",
+        });
+        if (!composition) throw new Error("Failed to create composition record");
+
+        // Remember it in the Scribd library list too (best effort)
+        upsertScribdSavedDocs([{ userId, docId: link.docId, title, url: link.url, slug: link.slug ?? link.docId }]).catch(() => {});
+
+        const compositionId = composition.id;
+        setTimeout(async () => {
+          try {
+            await updateCompositionStatus(compositionId, "analyzing");
+            const { analysis, framework } = await analyzeComposition(fileName, buffer, "application/pdf");
+            await updateCompositionStatus(compositionId, "complete", { analysis, framework });
+          } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            await updateCompositionStatus(compositionId, "error", { errorMessage: errMsg }).catch(() => {});
+          }
+        }, 0);
+
+        return { id: composition.id, title, duplicate: false };
       }),
 
     /** Return all cached saved docs for the current user, newest first */

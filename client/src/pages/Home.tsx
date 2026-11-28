@@ -1579,12 +1579,37 @@ export default function Home() {
     },
   });
 
+  const scribdImportMutation = trpc.scribd.importByUrl.useMutation({
+    onSuccess: (res) => {
+      utils.compositions.list.invalidate();
+      utils.scribd.getSavedDocs.invalidate();
+      if (res.duplicate) toast.info(`"${res.title}" is already in your library.`);
+      else toast.success(`Downloaded "${res.title}" from Scribd — AI analysis is running.`);
+    },
+    onError: (err) => {
+      toast.error(err.message, { duration: 10000 });
+    },
+  });
+
   const [urlInput, setUrlInput] = useState("");
   const [fetchingUrl, setFetchingUrl] = useState(false);
 
   const handleFetchUrl = useCallback(async () => {
     const raw = urlInput.trim();
     if (!raw) return;
+    // Scribd link or Scribd share text ("I'm reading … Check it out: https://www.scribd.com/document/123")
+    if (/scribd\.com\//i.test(raw)) {
+      setFetchingUrl(true);
+      try {
+        await scribdImportMutation.mutateAsync({ text: raw });
+        setUrlInput("");
+      } catch {
+        // error handled by onError
+      } finally {
+        setFetchingUrl(false);
+      }
+      return;
+    }
     // Auto-prepend https:// if missing
     const url = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
     setFetchingUrl(true);
@@ -1596,7 +1621,7 @@ export default function Home() {
     } finally {
       setFetchingUrl(false);
     }
-  }, [urlInput, fetchFromUrlMutation]);
+  }, [urlInput, fetchFromUrlMutation, scribdImportMutation]);
 
   const uploadMutation = trpc.compositions.upload.useMutation({
     onSuccess: () => {
@@ -1853,11 +1878,12 @@ export default function Home() {
                 <div className="flex-1 flex items-center gap-2 rounded-xl border border-[oklch(0.28_0.016_265)] bg-[oklch(0.14_0.010_265)] px-3 py-2.5 focus-within:border-[oklch(0.55_0.08_85)] transition-colors">
                   <Link size={14} className="shrink-0 text-[oklch(0.45_0.015_265)]" />
                   <input
-                    type="url"
+                    type="text"
+                    inputMode="url"
                     value={urlInput}
                     onChange={(e) => setUrlInput(e.target.value)}
                     onKeyDown={(e) => e.key === "Enter" && handleFetchUrl()}
-                    placeholder="Paste a website URL to analyze (e.g. https://imslp.org/wiki/...)"
+                    placeholder="Paste a Scribd share link or any sheet-music URL (e.g. https://www.scribd.com/document/…)"
                     className="flex-1 bg-transparent text-sm text-[oklch(0.88_0.01_85)] placeholder:text-[oklch(0.38_0.012_265)] outline-none min-w-0"
                   />
                   {urlInput && (
