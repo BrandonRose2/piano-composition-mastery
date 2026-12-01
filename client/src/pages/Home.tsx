@@ -1237,6 +1237,7 @@ function CompositionCard({ composition, progressSummary }: { composition: any; p
   };
 
   const handleTitleKeyDown = (e: React.KeyboardEvent) => {
+    e.stopPropagation(); // keep typing (space, arrows…) from reaching the card
     if (e.key === "Enter") { e.preventDefault(); commitRename(); }
     if (e.key === "Escape") { setEditingTitle(false); }
   };
@@ -1294,9 +1295,21 @@ function CompositionCard({ composition, progressSummary }: { composition: any; p
 
   return (
     <div className="relative group/card">
-      <button
-        onClick={() => currentStatus === "complete" && navigate(`/composition/${composition.id}`)}
-        disabled={currentStatus !== "complete"}
+      {/* A div, not a <button>: the rename <input> lives inside this card, and an input
+          inside a button turns the space bar into a "click" that navigates away. */}
+      <div
+        role="button"
+        tabIndex={currentStatus === "complete" ? 0 : -1}
+        aria-disabled={currentStatus !== "complete"}
+        onClick={() => !editingTitle && currentStatus === "complete" && navigate(`/composition/${composition.id}`)}
+        onKeyDown={(e) => {
+          // Only react to keys pressed on the card itself, never inside the rename box
+          if (e.target !== e.currentTarget || currentStatus !== "complete") return;
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            navigate(`/composition/${composition.id}`);
+          }
+        }}
         className={`w-full text-left nocturne-card p-5 transition-all duration-200 group
           ${currentStatus === "complete"
             ? "hover:border-[oklch(0.50_0.06_85)] hover:bg-[oklch(0.17_0.016_265)] cursor-pointer"
@@ -1392,7 +1405,7 @@ function CompositionCard({ composition, progressSummary }: { composition: any; p
             <ChevronRight size={16} className="text-[oklch(0.40_0.012_265)] group-hover:text-[oklch(0.78_0.12_85)] transition-colors shrink-0 mt-1" />
           )}
         </div>
-      </button>
+      </div>
 
       {/* Delete button — appears on hover */}
       <button

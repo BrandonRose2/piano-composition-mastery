@@ -1,6 +1,6 @@
 import { useState, useMemo, useRef } from "react";
 import { Folder, ChevronRight, ChevronDown, BookOpen, Loader2, GripVertical, Search, X } from "lucide-react";
-import { groupCompositionsByComposer, resolveComposerFolder } from "@shared/composerFolders";
+import { groupCompositionsByComposer, normalizeComposerFolderName, resolveComposerFolder } from "@shared/composerFolders";
 import { compositionMatchesSearch, getLibrarySearchSuggestions } from "@shared/librarySearch";
 
 // Forward-declare types to avoid circular imports
@@ -31,6 +31,12 @@ export function ComposerFolderLibrary({ compositions, progressMap, isLoading, re
     () => groupCompositionsByComposer(matchingCompositions),
     [matchingCompositions],
   );
+  // Folder choices for the "Move to" menu come from the whole library, not the search results
+  const allFolderNames: string[] = useMemo(
+    () => groupCompositionsByComposer(compositions).map(([name]) => name),
+    [compositions],
+  );
+  const NEW_FOLDER = "__new_folder__";
   const suggestions = useMemo(
     () => getLibrarySearchSuggestions(compositions, searchQuery),
     [compositions, searchQuery],
@@ -48,6 +54,7 @@ export function ComposerFolderLibrary({ compositions, progressMap, isLoading, re
     setMovingCompositionId(composition.id);
     try {
       await onMoveToComposer(composition.id, destinationComposer);
+      setOpenFolders(prev => ({ ...prev, [destinationComposer]: true }));
     } finally {
       setMovingCompositionId(null);
       setActiveDropComposer(null);
@@ -237,12 +244,18 @@ export function ComposerFolderLibrary({ compositions, progressMap, isLoading, re
                           value={composer}
                           disabled={movingCompositionId === comp.id}
                           aria-label={`Move ${comp.title} to a composer folder`}
-                          onChange={(event) => void moveComposition(comp, event.target.value)}
+                          onChange={(event) => {
+                            const value = event.target.value;
+                            if (value !== NEW_FOLDER) return void moveComposition(comp, value);
+                            const name = normalizeComposerFolderName(window.prompt("New composer folder name (e.g. Tony Ann):", "") ?? "");
+                            if (name) void moveComposition(comp, name);
+                          }}
                           className="max-w-52 bg-[oklch(0.14_0.012_265)] border border-[oklch(0.28_0.014_265)] rounded-md px-2 py-1 text-[0.65rem] text-[oklch(0.72_0.015_265)] outline-none focus:ring-1 focus:ring-[oklch(0.78_0.12_85/0.55)] disabled:opacity-50"
                         >
-                          {grouped.map(([optionComposer]) => (
+                          {allFolderNames.map((optionComposer) => (
                             <option key={optionComposer} value={optionComposer}>{optionComposer}</option>
                           ))}
+                          <option value={NEW_FOLDER}>+ New composer folder…</option>
                         </select>
                       </label>
                     </div>
